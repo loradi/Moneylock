@@ -30,6 +30,13 @@ final appDatabaseProvider = Provider<AppDatabase>((ref) {
 
 final llamaServiceProvider = Provider<LlamaService>((ref) => LlamaService());
 
+/// Estado compartido del modelo local de Vector. La UI puede mostrar una
+/// advertencia sin intentar cargar el motor ni hacer trabajo asíncrono desde
+/// `build`.
+final modelReadyProvider = FutureProvider<bool>(
+  (ref) => ref.watch(llamaServiceProvider).isModelReady(),
+);
+
 final llmProviderProvider = Provider<LlmProvider>(
   (ref) => LocalLlmProvider(ref.watch(llamaServiceProvider)),
 );

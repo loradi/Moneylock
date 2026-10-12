@@ -55,6 +55,7 @@ class ChatIntent {
   final String? category;
   final String? merchant;
   final int? monthsBack;
+  final String? period;
   final double? newLimit;
   final double? amount;
   final int? dayOfMonth;
@@ -71,6 +72,7 @@ class ChatIntent {
     this.category,
     this.merchant,
     this.monthsBack,
+    this.period,
     this.newLimit,
     this.amount,
     this.dayOfMonth,
@@ -132,6 +134,14 @@ int? _requestedCount(String message) {
   return match == null ? null : int.tryParse(match.group(1)!);
 }
 
+String? _requestedPeriod(String message) {
+  final match = RegExp(r'\b(20\d{2})[-/](0?[1-9]|1[0-2])\b')
+      .firstMatch(message);
+  return match == null
+      ? null
+      : '${match.group(1)}-${match.group(2)!.padLeft(2, '0')}';
+}
+
 /// Handles unambiguous commands locally before a model or a database history
 /// is needed. The model remains the fallback for natural, ambiguous language.
 ChatIntent? _fastIntent(String message) {
@@ -187,7 +197,24 @@ ChatIntent? _fastIntent(String message) {
     return ChatIntent(
       intent: 'query_transactions',
       count: _requestedCount(message),
+      period: _requestedPeriod(message),
     );
+  }
+  final currencyMatch = RegExp(
+    r'\b(?:to|a)\s+([A-Z]{3})\b.*?\b(?:rate|tasa)\s+([0-9]+(?:[.,][0-9]+)?)',
+    caseSensitive: false,
+  ).firstMatch(message);
+  if (currencyMatch != null &&
+      RegExp(r'\b(plan|budget|currency|moneda|presupuesto)\b')
+          .hasMatch(normalized)) {
+    final rate = double.tryParse(currencyMatch.group(2)!.replaceAll(',', '.'));
+    if (rate != null && rate > 0) {
+      return ChatIntent(
+        intent: 'set_plan_currency',
+        targetCurrency: currencyMatch.group(1)!.toUpperCase(),
+        exchangeRate: rate,
+      );
+    }
   }
   if (RegExp(r'\b(income|salary|paycheck|ingreso|salario)\b')
           .hasMatch(normalized) &&
@@ -338,6 +365,7 @@ ChatIntent _parseIntent(String raw) {
       category: category,
       merchant: json['merchant'] as String?,
       monthsBack: (json['monthsBack'] as num?)?.toInt(),
+      period: json['period'] as String?,
       newLimit: (json['newLimit'] as num?)?.toDouble(),
       amount: (json['amount'] as num?)?.toDouble(),
       dayOfMonth: (json['dayOfMonth'] as num?)?.toInt(),
@@ -358,6 +386,13 @@ DateTime? _sinceFromMonthsBack(int? monthsBack) {
   if (monthsBack == null) return null;
   final now = DateTime.now();
   return DateTime(now.year, now.month - monthsBack, now.day);
+}
+
+DateTime? _periodStart(String? period) {
+  if (period == null) return null;
+  final match = RegExp(r'^(20\d{2})-(0[1-9]|1[0-2])$').firstMatch(period);
+  if (match == null) return null;
+  return DateTime(int.parse(match.group(1)!), int.parse(match.group(2)!));
 }
 
 class MentorAgent {
@@ -783,10 +818,20 @@ class MentorAgent {
     final rows = await db.transactionsDao.search(
       category: parsed.category,
       merchantKeyword: parsed.merchant,
-      since: _sinceFromMonthsBack(parsed.monthsBack),
+      since: parsed.period == null
+          ? _sinceFromMonthsBack(parsed.monthsBack)
+          : _periodStart(parsed.period),
       limit: effectiveLimit,
     );
-    final summaries = rows.map(TransactionSummary.fromTransaction).toList();
+    final summaries = rows
+        .where(
+          (row) =>
+              parsed.period == null ||
+              '${row.timestamp.year.toString().padLeft(4, '0')}-${row.timestamp.month.toString().padLeft(2, '0')}' ==
+                  parsed.period,
+        )
+        .map(TransactionSummary.fromTransaction)
+        .toList();
     if (summaries.isEmpty) {
       return MentorChatResult(
         content: "I couldn't find any matching transactions.",
@@ -801,7 +846,9 @@ class MentorAgent {
         dataJson: encodeTransactionSummaries(summaries),
       );
     }
-    final label = parsed.merchant ?? parsed.category ?? 'transactions';
+    final label = parsed.period != null
+        ? 'transactions from ${parsed.period}'
+        : parsed.merchant ?? parsed.category ?? 'transactions';
     return MentorChatResult(
       content:
           'Found ${summaries.length} matching "$label", totaling \$${total.toStringAsFixed(2)}.',

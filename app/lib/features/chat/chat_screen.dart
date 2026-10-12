@@ -14,11 +14,13 @@ import '../../data/subscription_edit_summary.dart';
 import '../../data/subscription_summary.dart';
 import '../../data/transaction_edit_summary.dart';
 import '../../data/transaction_summary.dart';
+import '../../core/currency_options.dart';
 import '../../llm/category_correction.dart';
 import '../../llm/mentor_guardrails.dart';
 import '../../llm/llm_provider.dart';
 import '../../providers.dart';
 import '../../theme/app_theme.dart';
+import '../llm/model_download_action.dart';
 import '../../receipt/receipt_ocr_service.dart';
 import '../../widgets/subscription_row.dart';
 import '../../widgets/transaction_row.dart';
@@ -39,6 +41,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   final _scroll = ScrollController();
   final _composerFocus = FocusNode();
   bool _thinking = false;
+  bool _showGuidedMenu = false;
+  String? _guidedForm;
   int _lastCount = -1;
 
   @override
@@ -64,6 +68,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   @override
   Widget build(BuildContext context) {
     final messages = ref.watch(messagesStreamProvider).value ?? const [];
+    final modelReady = ref.watch(modelReadyProvider).valueOrNull == true;
     if (messages.length != _lastCount) {
       _lastCount = messages.length;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -83,8 +88,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           children: [
             const _ChatHeader(),
             Expanded(
-              child: messages.isEmpty && !_thinking
-                  ? _VectorWelcome(onPrompt: _sendPrompt)
+              child: messages.isEmpty && !_thinking && _guidedForm == null
+                  ? _VectorWelcome(
+                      onPrompt: _sendPrompt,
+                      onReceipt: _scanReceipt,
+                      onStructuredAction: (form) => setState(() {
+                        _guidedForm = form;
+                      }),
+                    )
                   : ListView.builder(
                       controller: _scroll,
                       padding: const EdgeInsets.all(AppSpacing.md),
@@ -107,6 +118,51 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       },
                     ),
             ),
+            if (_showGuidedMenu)
+              Flexible(
+                fit: FlexFit.loose,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                  ),
+                  child: _GuidedMenu(
+                    onPrompt: (prompt) {
+                      if (mounted) setState(() => _showGuidedMenu = false);
+                      _sendPrompt(prompt);
+                    },
+                    onReceipt: _scanReceipt,
+                    onStructuredAction: (form) {
+                      if (mounted) {
+                        setState(() {
+                          _showGuidedMenu = false;
+                          _guidedForm = form;
+                        });
+                      }
+                    },
+                  ),
+                ),
+              ),
+            if (_guidedForm != null)
+              Flexible(
+                fit: FlexFit.loose,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.md,
+                    8,
+                    AppSpacing.md,
+                    8,
+                  ),
+                  child: _GuidedForm(
+                    form: _guidedForm!,
+                    onCancel: () => setState(() => _guidedForm = null),
+                    onSubmit: (prompt) {
+                      setState(() => _guidedForm = null);
+                      _sendPrompt(prompt);
+                    },
+                  ),
+                ),
+              ),
+            if (!modelReady) const _ModelWarning(),
             _Composer(
               controller: _controller,
               focusNode: _composerFocus,
@@ -178,23 +234,34 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           );
         }
       } else {
-        final result = await ref
-            .read(mentorProvider)
-            .chat(text, preclassified: intent);
-        await db.messagesDao.add(
-          'mentor',
-          result.content,
-          kind: result.kind,
-          dataJson: result.dataJson,
-        );
+        if (intent.intent == 'chat' || intent.degraded) {
+          await db.messagesDao.add(
+            'mentor',
+            'I can help with a guided Moneylock action. Choose an area below so I can ask for the exact details and confirm changes before saving.',
+          );
+          if (mounted) setState(() => _showGuidedMenu = true);
+        } else {
+          final result = await ref
+              .read(mentorProvider)
+              .chat(text, preclassified: intent);
+          await db.messagesDao.add(
+            'mentor',
+            result.content,
+            kind: result.kind,
+            dataJson: result.dataJson,
+          );
+        }
       }
     }
     if (mounted) setState(() => _thinking = false);
   }
 
   void _sendPrompt(String prompt) {
-    _controller.text = prompt;
-    _send();
+    _controller.value = TextEditingValue(
+      text: prompt,
+      selection: TextSelection.collapsed(offset: prompt.length),
+    );
+    _composerFocus.requestFocus();
   }
 
   Future<void> _scanReceipt() async {
@@ -233,17 +300,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 }
 
 class _VectorWelcome extends StatelessWidget {
-  const _VectorWelcome({required this.onPrompt});
+  const _VectorWelcome({
+    required this.onPrompt,
+    required this.onReceipt,
+    required this.onStructuredAction,
+  });
 
   final ValueChanged<String> onPrompt;
-
-  static const _prompts = [
-    'Give me a money check-in',
-    'What can I safely spend today?',
-    'Show my recent transactions',
-    'Show my subscriptions',
-    'Create a savings goal for Emergency fund of 1000',
-  ];
+  final VoidCallback onReceipt;
+  final ValueChanged<String> onStructuredAction;
 
   @override
   Widget build(BuildContext context) => ListView(
@@ -263,28 +328,468 @@ class _VectorWelcome extends StatelessWidget {
       ),
       const SizedBox(height: 8),
       const Text(
-        'Record, find, correct, and delete entries. Manage subscriptions, caps, plan settings, and savings goals with a confirmation before changes.',
+        'Choose an area and Vector will guide you through the required details. Changes are confirmed before they are saved.',
         textAlign: TextAlign.center,
         style: TextStyle(color: AppColors.darkOnSurfaceVariant, height: 1.4),
       ),
       const SizedBox(height: 28),
-      for (final prompt in _prompts)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: OutlinedButton(
-            onPressed: () => onPrompt(prompt),
-            style: OutlinedButton.styleFrom(
-              alignment: Alignment.centerLeft,
-              foregroundColor: AppColors.darkOnSurface,
-              side: const BorderSide(
-                color: AppColors.darkSurfaceContainerHighest,
+      OutlinedButton(
+        onPressed: () => onPrompt('Give me a money check-in'),
+        child: const Text('Give me a money check-in'),
+      ),
+      OutlinedButton(
+        onPressed: () => onPrompt('What can I safely spend today?'),
+        child: const Text('What can I safely spend today?'),
+      ),
+      const SizedBox(height: 10),
+      _GuidedMenu(
+        onPrompt: onPrompt,
+        onReceipt: onReceipt,
+        onStructuredAction: onStructuredAction,
+      ),
+    ],
+  );
+}
+
+class _GuidedMenu extends ConsumerStatefulWidget {
+  const _GuidedMenu({
+    required this.onPrompt,
+    required this.onReceipt,
+    required this.onStructuredAction,
+  });
+
+  final ValueChanged<String> onPrompt;
+  final VoidCallback onReceipt;
+  final ValueChanged<String> onStructuredAction;
+
+  @override
+  ConsumerState<_GuidedMenu> createState() => _GuidedMenuState();
+}
+
+class _GuidedMenuState extends ConsumerState<_GuidedMenu> {
+  String? _section;
+  late final Future<List<Category>> _categories;
+
+  @override
+  void initState() {
+    super.initState();
+    _categories = _loadCategories();
+  }
+
+  Future<List<Category>> _loadCategories() async {
+    final dao = ref.read(appDatabaseProvider).categoriesDao;
+    await dao.ensureDefaults();
+    return dao.all();
+  }
+
+  static const _sections = [
+    ('Money', Icons.payments_outlined),
+    ('Budget', Icons.account_balance_wallet_outlined),
+    ('Transactions', Icons.receipt_long_outlined),
+    ('Categories', Icons.category_outlined),
+    ('Goals', Icons.flag_outlined),
+    ('Subscriptions', Icons.autorenew_outlined),
+  ];
+
+  List<(String, String)> _actions(String section) => switch (section) {
+    'Money' => [
+      ('Add an expense', 'Add a new expense. Amount:'),
+      ('Give me a money check-in', 'Give me a money check-in'),
+      ('Scan a receipt', '__receipt__'),
+    ],
+    'Budget' => [
+      ('View budget health', 'What can I safely spend today?'),
+      ('Change a category limit', 'Change my budget limit. Category:'),
+      ('Change plan cycle', '__cycle_form__'),
+      ('Change plan currency', '__currency_form__'),
+    ],
+    'Transactions' => [
+      ('Last 10 transactions', 'Show my last 10 transactions'),
+      ('Search by category', 'Show transactions in category:'),
+      ('Search by month', '__month_form__'),
+      ('Search by amount', 'Find spending around amount:'),
+    ],
+    'Categories' => [
+      ('Add a category', 'Add a category named:'),
+      ('Remove a category', 'Remove the category:'),
+    ],
+    'Goals' => [
+      ('Create a savings goal', 'Create a savings goal. Name and target:'),
+      ('Add to a goal', 'Add a contribution to my savings goal. Amount:'),
+      ('Clear my goal', 'Clear my savings goal'),
+    ],
+    'Subscriptions' => [
+      ('Show subscriptions', 'Show my subscriptions'),
+      ('Add a subscription', '__subscription_form__'),
+      ('Cancel a subscription', 'Cancel a subscription. Name:'),
+    ],
+    _ => const [],
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final section = _section;
+    final spanish = Localizations.localeOf(context).languageCode == 'es';
+    if (section == null) {
+      return Column(
+        children: [
+          for (final item in _sections)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: _menuButton(
+                icon: item.$2,
+                label: _sectionLabel(item.$1, spanish),
+                onPressed: () => setState(() => _section = item.$1),
               ),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             ),
-            child: Text(prompt),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextButton.icon(
+          onPressed: () => setState(() => _section = null),
+          icon: const Icon(Icons.arrow_back),
+          label: Text(spanish ? 'Menú principal' : 'Main menu'),
+          style: TextButton.styleFrom(alignment: Alignment.centerLeft),
+        ),
+        for (final action in _actions(section)) _actionButton(action, spanish),
+        if (section == 'Categories' || section == 'Budget') ...[
+          const SizedBox(height: 6),
+          Text(
+            spanish ? 'Categorías disponibles' : 'Available categories',
+            style: const TextStyle(
+              color: AppColors.darkOnSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 6),
+          FutureBuilder<List<Category>>(
+            future: _categories,
+            builder: (context, snapshot) {
+              if (!snapshot.hasData) {
+                return const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: LinearProgressIndicator(),
+                );
+              }
+              return Column(
+                children: [
+                  for (final category in snapshot.data!)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: _menuButton(
+                        icon: Icons.label_outline,
+                        label: category.name,
+                        onPressed: () => widget.onPrompt(
+                          section == 'Budget'
+                              ? 'Change my budget limit. Category: ${category.name}. Amount:'
+                              : 'Show transactions in category: ${category.name}',
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _actionButton((String, String) action, bool spanish) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: _menuButton(
+      icon: Icons.chevron_right,
+      label: _actionLabel(action.$1, spanish),
+      onPressed: () {
+        if (action.$2 == '__receipt__') {
+          widget.onReceipt();
+        } else if (action.$2.endsWith('_form__')) {
+          final form = switch (action.$2) {
+            '__subscription_form__' => 'subscription',
+            '__month_form__' => 'month',
+            '__cycle_form__' => 'cycle',
+            '__currency_form__' => 'currency',
+            _ => '',
+          };
+          if (form.isNotEmpty) widget.onStructuredAction(form);
+        } else {
+          widget.onPrompt(action.$2);
+        }
+      },
+    ),
+  );
+
+  String _sectionLabel(String label, bool spanish) {
+    if (!spanish) return label;
+    return const {
+      'Money': 'Dinero',
+      'Budget': 'Presupuesto',
+      'Transactions': 'Transacciones',
+      'Categories': 'Categorías',
+      'Goals': 'Metas',
+      'Subscriptions': 'Suscripciones',
+    }[label]!;
+  }
+
+  String _actionLabel(String label, bool spanish) {
+    if (!spanish) return label;
+    return const {
+      'Add an expense': 'Agregar un gasto',
+      'Give me a money check-in': 'Disponible para gastar',
+      'Scan a receipt': 'Escanear un recibo',
+      'View budget health': 'Ver salud del presupuesto',
+      'Change a category limit': 'Cambiar límite de categoría',
+      'Change plan cycle': 'Cambiar ciclo del plan',
+      'Change plan currency': 'Cambiar moneda del plan',
+      'Last 10 transactions': 'Últimas 10 transacciones',
+      'Search by category': 'Buscar por categoría',
+      'Search by month': 'Buscar por mes',
+      'Search by amount': 'Buscar por monto',
+      'Add a category': 'Agregar categoría',
+      'Remove a category': 'Eliminar categoría',
+      'Create a savings goal': 'Crear meta de ahorro',
+      'Add to a goal': 'Agregar a una meta',
+      'Clear my goal': 'Eliminar mi meta',
+      'Show subscriptions': 'Ver suscripciones',
+      'Add a subscription': 'Agregar suscripción',
+      'Cancel a subscription': 'Cancelar suscripción',
+    }[label]!;
+  }
+
+  Widget _menuButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback onPressed,
+  }) => OutlinedButton.icon(
+    onPressed: onPressed,
+    icon: Icon(icon),
+    label: Text(label),
+    style: OutlinedButton.styleFrom(
+      alignment: Alignment.centerLeft,
+      foregroundColor: AppColors.darkOnSurface,
+      side: const BorderSide(color: AppColors.darkSurfaceContainerHighest),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+    ),
+  );
+}
+
+class _GuidedForm extends StatefulWidget {
+  const _GuidedForm({
+    required this.form,
+    required this.onCancel,
+    required this.onSubmit,
+  });
+
+  final String form;
+  final VoidCallback onCancel;
+  final ValueChanged<String> onSubmit;
+
+  @override
+  State<_GuidedForm> createState() => _GuidedFormState();
+}
+
+class _GuidedFormState extends State<_GuidedForm> {
+  final _name = TextEditingController();
+  final _amount = TextEditingController();
+  final _rate = TextEditingController(text: '1');
+  DateTime? _recurrenceDate;
+  DateTime? _month;
+  String _cycle = 'monthly';
+  String _currency = 'USD';
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _amount.dispose();
+    _rate.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickDate({required bool monthOnly}) async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: monthOnly ? (_month ?? now) : (_recurrenceDate ?? now),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+      helpText: monthOnly ? 'Choose a month' : 'Choose recurrence date',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      if (monthOnly) {
+        _month = DateTime(picked.year, picked.month);
+      } else {
+        _recurrenceDate = picked;
+      }
+    });
+  }
+
+  String _monthLabel(DateTime value) =>
+      '${value.year.toString().padLeft(4, '0')}-${value.month.toString().padLeft(2, '0')}';
+
+  void _submit() {
+    final amount = double.tryParse(_amount.text.trim().replaceAll(',', '.'));
+    switch (widget.form) {
+      case 'subscription':
+        if (_name.text.trim().isEmpty ||
+            amount == null ||
+            amount <= 0 ||
+            _recurrenceDate == null) {
+          return;
+        }
+        widget.onSubmit(
+          'Add a subscription named ${_name.text.trim()} for ${amount.toStringAsFixed(2)}, recurring on day ${_recurrenceDate!.day}',
+        );
+      case 'month':
+        if (_month == null) return;
+        widget.onSubmit('Show my transactions for ${_monthLabel(_month!)}');
+      case 'cycle':
+        widget.onSubmit('Change my plan cycle to $_cycle');
+      case 'currency':
+        final rate = double.tryParse(_rate.text.trim().replaceAll(',', '.'));
+        if (rate == null || rate <= 0) return;
+        widget.onSubmit('Change my plan currency to $_currency at rate $rate');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = switch (widget.form) {
+      'subscription' => 'Add subscription',
+      'month' => 'Choose transaction month',
+      'cycle' => 'Choose plan cycle',
+      'currency' => 'Choose plan currency',
+      _ => 'Vector action',
+    };
+    return Card(
+      color: AppColors.darkSurface,
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      color: AppColors.darkOnSurface,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  onPressed: widget.onCancel,
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+            if (widget.form == 'subscription') ...[
+              TextField(
+                controller: _name,
+                autofocus: true,
+                decoration: const InputDecoration(labelText: 'Name'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _amount,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(labelText: 'Amount'),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () => _pickDate(monthOnly: false),
+                icon: const Icon(Icons.event_outlined),
+                label: Text(
+                  _recurrenceDate == null
+                      ? 'Recurrence date'
+                      : 'Recurs on ${_recurrenceDate!.day}/${_recurrenceDate!.month}/${_recurrenceDate!.year}',
+                ),
+              ),
+            ],
+            if (widget.form == 'month')
+              OutlinedButton.icon(
+                onPressed: () => _pickDate(monthOnly: true),
+                icon: const Icon(Icons.calendar_month_outlined),
+                label: Text(
+                  _month == null ? 'Choose month' : _monthLabel(_month!),
+                ),
+              ),
+            if (widget.form == 'cycle')
+              DropdownButtonFormField<String>(
+                initialValue: _cycle,
+                decoration: const InputDecoration(labelText: 'Cycle'),
+                items: const [
+                  DropdownMenuItem(value: 'weekly', child: Text('Weekly')),
+                  DropdownMenuItem(
+                    value: 'fortnightly',
+                    child: Text('Biweekly'),
+                  ),
+                  DropdownMenuItem(value: 'monthly', child: Text('Monthly')),
+                ],
+                onChanged: (value) => setState(() => _cycle = value ?? _cycle),
+              ),
+            if (widget.form == 'currency') ...[
+              DropdownButtonFormField<String>(
+                initialValue: _currency,
+                decoration: const InputDecoration(labelText: 'Currency'),
+                items: [
+                  for (final entry in commonCurrencies.entries)
+                    DropdownMenuItem(
+                      value: entry.key,
+                      child: Text('${entry.key} · ${entry.value}'),
+                    ),
+                ],
+                onChanged: (value) =>
+                    setState(() => _currency = value ?? _currency),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _rate,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Exchange rate from current currency',
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            FilledButton(onPressed: _submit, child: const Text('Continue')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ModelWarning extends StatelessWidget {
+  const _ModelWarning();
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+    color: AppColors.darkSurfaceContainerHigh,
+    child: Row(
+      children: [
+        const Icon(Icons.warning_amber_outlined, color: Colors.amber),
+        const SizedBox(width: 8),
+        const Expanded(
+          child: Text(
+            'Download Vector’s on-device model (~2 GB) for full functionality.',
+            style: TextStyle(color: AppColors.darkOnSurfaceVariant),
           ),
         ),
-    ],
+        ModelDownloadAction(title: 'Download', readyLabel: 'Ready'),
+      ],
+    ),
   );
 }
 

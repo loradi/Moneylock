@@ -38,14 +38,15 @@ edit_transaction, edit_subscription, set_plan_income, set_plan_cycle,
 set_plan_currency, add_category, remove_category, set_savings_goal,
 contribute_savings_goal, clear_savings_goal.
 
-Use only fields that apply: intent, category, merchant, monthsBack, newLimit,
+Use only fields that apply: intent, category, merchant, monthsBack, period, newLimit,
 amount, dayOfMonth, newMerchant, newCategory, count, planCycle,
 targetCurrency, exchangeRate, goalName. Use null when a required value is
 missing; never invent a value. Categories: ${categoryCatalog.join(', ')}.
 
 Rules: New purchase verbs (add, log, record, spent, bought) are
 record_transaction. A cap, limit or budget amount is update_budget_limit.
-Find/list/show expenses is query_transactions; delete a past expense is
+Find/list/show expenses is query_transactions; if the user supplies an exact
+month as YYYY-MM, put it in period; delete a past expense is
 delete_transaction; correct one is edit_transaction. Subscription actions use
 subscription intents: adding needs merchant, positive amount and day 1-31.
 Plan income needs a positive amount; planCycle is weekly, fortnightly or

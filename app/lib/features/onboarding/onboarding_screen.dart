@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../providers.dart';
 import '../../theme/app_theme.dart';
+import '../llm/model_download_action.dart';
 
 final onboardingCompletedProvider = FutureProvider<bool>(
   (ref) => ref.watch(appDatabaseProvider).settingsDao.onboardingCompleted(),
@@ -210,6 +211,30 @@ class _MeetVectorStep extends StatelessWidget {
           'Your on-device finance mentor. Here is what it can actually do:',
           style: AppTextStyles.bodyLg.copyWith(
             color: AppColors.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 18),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(AppRadii.xl),
+            border: Border.all(color: AppColors.primary.withValues(alpha: .35)),
+          ),
+          child: const Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Important: download Vector before using the mentor',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              SizedBox(height: 6),
+              Text(
+                'Vector runs on your device. The model is about 2 GB and must be downloaded once for the guided assistant and financial answers to work correctly. Your data stays offline.',
+              ),
+              SizedBox(height: 12),
+              ModelDownloadAction(),
+            ],
           ),
         ),
         const SizedBox(height: 16),
