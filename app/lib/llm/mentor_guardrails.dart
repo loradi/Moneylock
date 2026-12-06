@@ -29,15 +29,26 @@ final _recordActionPattern = RegExp(
 /// Moneylock command, while preventing unrelated research from reaching the
 /// language model at all.
 final _financialTopicPattern = RegExp(
-  r'\b(finance|financial|money|budget|spend|spending|expense|transaction|purchase|subscription|saving|savings|income|salary|paycheck|debt|loan|credit|tax|taxes|stock|share|crypto|bitcoin|forex|invest|fund|index|portfolio|dividend|interest|apr|inflation|retirement|insurance|mortgage|currency|cash|moneylock|vector|receipt|goal|cap|limit|category|coffee|groceries|transport|entertainment|shopping|bills|utilities|finanzas|dinero|presupuesto|gasto|transacci[oó]n|compra|suscripci[oó]n|ahorro|ingreso|salario|deuda|pr[eé]stamo|cr[eé]dito|impuesto|inversi[oó]n|moneda|meta)\b',
+  r'\b(finance|financial|money|budget|spend|spending|expense|transaction|purchase|subscription|saving|savings|save|income|salary|paycheck|debt|loan|credit|tax|taxes|stock|share|crypto|bitcoin|forex|invest|fund|index|portfolio|dividend|interest|apr|inflation|retirement|insurance|mortgage|currency|cash|moneylock|vector|receipt|goal|cap|limit|category|coffee|groceries|transport|entertainment|shopping|bills|utilities|finanzas|financiero|dinero|presupuesto|gasto|gastos|gast[eé]i|gastado|ahorrar|ahorro|ahorros|ingreso|salario|deuda|pr[eé]stamo|cr[eé]dito|impuesto|inversi[oó]n|moneda|meta|mensual|semanal|quincenal)\b',
 );
+
+/// Returns true only when the request is confidently outside Vector's scope.
+/// Ambiguous or unfamiliar wording must continue to the classifier so Vector
+/// can show its guided menu instead of refusing to help immediately.
+bool mentorRequestClearlyOutOfScope(String request) {
+  final normalized = request.trim().toLowerCase();
+  if (normalized.isEmpty) return true;
+  if (_outOfScopePatterns.any((pattern) => pattern.hasMatch(normalized))) {
+    return true;
+  }
+  return _researchPattern.hasMatch(normalized) &&
+      !_financialTopicPattern.hasMatch(normalized);
+}
 
 bool mentorRequestAllowed(String request) {
   final normalized = request.trim().toLowerCase();
   if (normalized.isEmpty) return false;
-  if (_outOfScopePatterns.any((pattern) => pattern.hasMatch(normalized))) {
-    return false;
-  }
+  if (mentorRequestClearlyOutOfScope(request)) return false;
   // A concise add/spend instruction is a Moneylock command even when a user
   // omits financial keywords or writes an unfamiliar merchant/category.
   if (isExplicitTransactionCommand(normalized) ||

@@ -193,8 +193,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             ? 'I could not find a recent transaction to recategorize.'
             : 'Updated ${updated.merchant.isEmpty ? updated.category : updated.merchant} to $correction.',
       );
-    } else if (!mentorRequestAllowed(text)) {
+    } else if (mentorRequestClearlyOutOfScope(text)) {
       await db.messagesDao.add('mentor', mentorScopeRefusal);
+      if (mounted) setState(() => _showGuidedMenu = true);
     } else {
       final intent = await ref.read(mentorProvider).classify(text);
       // The classifier recognizes "record_transaction" explicitly; the
@@ -250,6 +251,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             kind: result.kind,
             dataJson: result.dataJson,
           );
+          if (result.content == mentorScopeRefusal && mounted) {
+            setState(() => _showGuidedMenu = true);
+          }
         }
       }
     }

@@ -51,6 +51,24 @@ void main() {
     },
   );
 
+  test(
+    'ambiguous requests are routed to Vector instead of rejected outright',
+    () {
+      expect(
+        mentorRequestClearlyOutOfScope('hello, what can you do?'),
+        isFalse,
+      );
+      expect(
+        mentorRequestClearlyOutOfScope('how can I organize my expenses?'),
+        isFalse,
+      );
+      expect(
+        mentorRequestClearlyOutOfScope('Write me a Python script'),
+        isTrue,
+      );
+    },
+  );
+
   test('reemplaza respuestas con código por una respuesta de alcance', () {
     expect(
       guardMentorResponse('```dart\nprint("hello");\n```'),
